@@ -1,11 +1,9 @@
 // SPDX-FileCopyrightText: 2025 Contributors to TPDE <https://tpde.org>
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include <llvm/Config/llvm-config.h>
-#include <llvm/ExecutionEngine/JITLink/EHFrameSupport.h>
 #include <llvm/ExecutionEngine/Orc/Core.h>
-#if LLVM_VERSION_MAJOR >= 20
-  #include <llvm/ExecutionEngine/Orc/EHFrameRegistrationPlugin.h>
-#endif
+#include <llvm/ExecutionEngine/Orc/ELFNixPlatform.h>
+#include <llvm/ExecutionEngine/Orc/EPCDynamicLibrarySearchGenerator.h>
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
 #include <llvm/ExecutionEngine/Orc/MapperJITLinkMemoryManager.h>
 #include <llvm/ExecutionEngine/Orc/ObjectLinkingLayer.h>
@@ -34,6 +32,11 @@
 #include <args/args.hxx>
 
 static llvm::ExitOnError exit_on_err;
+
+// FIXME: add command-line argument
+static const char *orc_runtime =
+    "/home/ez/Develop/llvm-project-main/build/lib/clang/20/lib/"
+    "x86_64-unknown-linux-gnu/liborc_rt.a";
 
 int main(int argc, char *argv[]) {
   args::ArgumentParser parser("TPDE LLI");
@@ -128,21 +131,31 @@ int main(int argc, char *argv[]) {
 
   size_t page_size = exit_on_err(llvm::sys::Process::getPageSize());
   llvm::orc::ExecutionSession es(
-      std::make_unique<llvm::orc::UnsupportedExecutorProcessControl>());
+      exit_on_err(llvm::orc::SelfExecutorProcessControl::Create()));
   llvm::orc::MapperJITLinkMemoryManager memory_manager(
       page_size, std::make_unique<llvm::orc::InProcessMemoryMapper>(page_size));
   llvm::orc::ObjectLinkingLayer object_layer(es, memory_manager);
-  llvm::orc::JITDylib &dylib = exit_on_err(es.createJITDylib("<main>"));
+  llvm::orc::JITDylibSearchOrder search_order;
+  auto match_exports = llvm::orc::JITDylibLookupFlags::MatchExportedSymbolsOnly;
 
-  // TODO: correct global prefix for MachO/COFF platforms
-  dylib.addGenerator(exit_on_err(
-      llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
-          /*GlobalPrefix=*/'\0')));
+  llvm::orc::JITDylib &process_dylib =
+      es.createBareJITDylib("<Process Symbols>");
+  process_dylib.addGenerator(exit_on_err(
+      llvm::orc::EPCDynamicLibrarySearchGenerator::GetForTargetProcess(es)));
+  search_order.push_back({&process_dylib, match_exports});
+
+  if (orc_runtime) {
+    llvm::orc::JITDylib &platform_dylib = es.createBareJITDylib("<Platform>");
+    platform_dylib.addToLinkOrder(process_dylib);
+    es.setPlatform(exit_on_err(llvm::orc::ELFNixPlatform::Create(
+        object_layer, platform_dylib, orc_runtime)));
+    search_order.push_back({&platform_dylib, match_exports});
+  }
+
+  llvm::orc::JITDylib &dylib = exit_on_err(es.createJITDylib("<main>"));
+  dylib.addToLinkOrder(search_order);
 
   exit_on_err(object_layer.add(dylib, std::move(obj_membuf)));
-
-  object_layer.addPlugin(std::make_unique<llvm::orc::EHFrameRegistrationPlugin>(
-      es, std::make_unique<llvm::jitlink::InProcessEHFrameRegistrar>()));
 
   llvm::orc::ExecutorSymbolDef sym = exit_on_err(es.lookup(&dylib, "main"));
   uintptr_t main_addr = static_cast<uintptr_t>(sym.getAddress().getValue());
