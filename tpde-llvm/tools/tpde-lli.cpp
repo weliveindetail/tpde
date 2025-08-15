@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include <llvm/Config/llvm-config.h>
 #include <llvm/ExecutionEngine/Orc/Core.h>
+#include <llvm/ExecutionEngine/Orc/DebugObjectManagerPlugin.h>
 #include <llvm/ExecutionEngine/Orc/ELFNixPlatform.h>
 #include <llvm/ExecutionEngine/Orc/EPCDynamicLibrarySearchGenerator.h>
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
@@ -33,12 +34,24 @@
 
 static llvm::ExitOnError exit_on_err;
 
+#if !defined(NDEBUG)
+namespace llvm {
+  extern bool DebugFlag;
+  extern void setCurrentDebugType(const char *Type);
+}
+#endif
+
 // FIXME: add command-line argument
 static const char *orc_runtime =
     "/home/ez/Develop/llvm-project-main/build/lib/clang/20/lib/"
     "x86_64-unknown-linux-gnu/liborc_rt.a";
 
 int main(int argc, char *argv[]) {
+#if !defined(NDEBUG)
+  llvm::DebugFlag = true;
+  llvm::setCurrentDebugType("orc");
+#endif
+
   args::ArgumentParser parser("TPDE LLI");
   args::HelpFlag help(parser, "help", "Display help", {'h', "help"});
 
@@ -135,6 +148,9 @@ int main(int argc, char *argv[]) {
   llvm::orc::MapperJITLinkMemoryManager memory_manager(
       page_size, std::make_unique<llvm::orc::InProcessMemoryMapper>(page_size));
   llvm::orc::ObjectLinkingLayer object_layer(es, memory_manager);
+  object_layer.addPlugin(std::make_unique<llvm::orc::DebugObjectManagerPlugin>(
+      es, exit_on_err(llvm::orc::createJITLoaderGDBRegistrar(es)), false, true));
+
   llvm::orc::JITDylibSearchOrder search_order;
   auto match_exports = llvm::orc::JITDylibLookupFlags::MatchExportedSymbolsOnly;
 
